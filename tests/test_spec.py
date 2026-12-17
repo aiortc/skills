@@ -34,11 +34,36 @@ RFC 99999                     Teapot Protocol               January 2030
 
 10.  Spouts
 
-   There is one spout.
+   There is one spout.  It is found on the side of the teapot which is
+
+Example                      Informational                      [Page 2]
+\f
+RFC 99999                     Teapot Protocol               January 2030
+
+   opposite the handle.
+
+Example                      Informational                      [Page 3]
+\f
+RFC 99999                     Teapot Protocol               January 2030
+
+   Tea is poured from it.
 
 Appendix A.  Examples
 
    None.
+
+A.1.  Figure
+
+Pot  ^ Lid
+     v Base
+
+Acknowledgments
+
+   Thanks to the potters.
+
+Authors' Addresses
+
+   A. Potter
 """
 
 # ReSpec closes its elements, and wraps headings.
@@ -196,6 +221,68 @@ class SpecTest(unittest.TestCase):
         output = self.run_main("REC-teapot-20300102", "--toc", pages={url: RESPEC})
         self.assertEqual(output, "1. Brewing\n2. Pouring\n2.1 {+Milk\n")
 
+    def test_rfc_appendix(self) -> None:
+        url = "https://www.rfc-editor.org/rfc/rfc99999.txt"
+        for number in ("A.1", "a.1", "A.1.", "Appendix A.1", "appendix a.1"):
+            with self.subTest(number=number):
+                output = self.run_main("rfc99999", number, pages={url: RFC})
+                self.assertEqual(output, "A.1.  Figure\n\nPot  ^ Lid\n     v Base\n")
+
+    def test_rfc_closing_headings(self) -> None:
+        for heading in (
+            "Acknowledgement",
+            "Acknowledgements",
+            "Acknowledgments",
+            "Author's Address",
+            "Authors' Addresses",
+            "Contributors",
+            "Editor's Address",
+            "Full Copyright Statement",
+            "Index",
+            "Informative References",
+            "Intellectual Property",
+            "Normative References",
+            "References",
+        ):
+            with self.subTest(heading=heading):
+                lines = ["1.  Pots", "", "   Text.", "", heading, "", "   More."]
+                self.assertEqual(spec.section(lines, "1"), "1.  Pots\n\n   Text.")
+
+        # A numbered heading, or a longer line, does not close the document.
+        lines = ["1.  Pots", "", "Index ::= INTEGER", "", "2.  References", "", "   X."]
+        self.assertEqual(spec.section(lines, "1"), "1.  Pots\n\nIndex ::= INTEGER")
+        self.assertEqual(spec.section(lines, "2"), "2.  References\n\n   X.")
+
+    def test_rfc_contents_at_column_0(self) -> None:
+        lines = [
+            "1. Pots ............................2",
+            "   1.1. Lids .......................2",
+            "Appendix A. Examples . . . . . . . 3",
+            "",
+            "1.  Pots",
+            "",
+            "   Text.",
+            "",
+            "Appendix A.  Examples",
+            "",
+            "   None.",
+        ]
+        self.assertEqual(spec.headings(lines), [(4, "1"), (8, "A")])
+        self.assertEqual(spec.section(lines, "1"), "1.  Pots\n\n   Text.")
+
+    def test_rfc_continues(self) -> None:
+        for previous, line, expected in (
+            ("   The pot is", "   made of clay.", True),
+            # The sentence is finished.
+            ("   The pot is clay.", "   made elsewhere", False),
+            # A new sentence, list item or indentation.
+            ("   The pot is", "   Made of clay.", False),
+            ("   The pot is", "   o  made of clay.", False),
+            ("   The pot is", "      made of clay.", False),
+        ):
+            with self.subTest(previous=previous, line=line):
+                self.assertEqual(spec.continues(previous, line), expected)
+
     def test_rfc_is_cached(self) -> None:
         url = "https://www.rfc-editor.org/rfc/rfc99999.txt"
         path = self.cache / "rfc99999.txt"
@@ -212,6 +299,21 @@ class SpecTest(unittest.TestCase):
             self.run_main("rfc99999", pages={})
         self.assertIn("could not fetch", str(cm.exception))
         self.assertFalse(self.cache.exists())
+
+    def test_rfc_page_breaks(self) -> None:
+        url = "https://www.rfc-editor.org/rfc/rfc99999.txt"
+        output = self.run_main("rfc99999", "10", pages={url: RFC})
+        self.assertEqual(
+            output,
+            """\
+10.  Spouts
+
+   There is one spout.  It is found on the side of the teapot which is
+   opposite the handle.
+
+   Tea is poured from it.
+""",
+        )
 
     def test_rfc_section(self) -> None:
         url = "https://www.rfc-editor.org/rfc/rfc99999.txt"
@@ -238,6 +340,7 @@ class SpecTest(unittest.TestCase):
                 "2.  Handles",
                 "10.  Spouts",
                 "Appendix A.  Examples",
+                "A.1.  Figure",
             ],
         )
 

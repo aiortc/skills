@@ -31,6 +31,16 @@ USER_AGENT = "web-standards-skill/1.0"
 # A heading starts at column 0, e.g. "5.10.  Applying a Remote Description",
 # "Appendix A.  Examples" or "A.1.  Simple Example".
 HEADING = re.compile(r"^(?:Appendix )?((?:\d+|[A-Z])(?:\.\d+)*)\.?\s{1,3}\S")
+# The headings without a number which close a document. Other text can start at
+# column 0 too, such as ASN.1 modules and wide figures.
+CLOSING_HEADING = re.compile(
+    r"^(?:Acknowledge?ments?|(?:Author|Editor)(?:'s|s'|s) Address(?:es)?"
+    r"|Contributors|Full Copyright Statement|Index|Intellectual Property"
+    r"|(?:Normative |Informative )?References)\s*$"
+)
+# An entry of the table of contents, which starts at column 0 in some RFCs,
+# e.g. "15. STUN Attributes ........31".
+CONTENTS_ENTRY = re.compile(r"(?:\s?\.){3,}\s*\d+\s*$")
 PAGE_FOOTER = re.compile(r"\[Page \d+\]\s*$")
 PAGE_HEADER = re.compile(r"^(RFC \d+|Internet-Draft)\s{2,}.*\s{2,}\S+ \d{4}\s*$")
 
@@ -263,12 +273,36 @@ def fetch(name: str) -> Path:
     return path
 
 
+def continues(previous: str, line: str) -> bool:
+    """
+    Return whether a line looks like the rest of the previous line's sentence.
+    """
+    return (
+        re.match(r"\s*[a-z]\S", line) is not None
+        and re.search(r"[.:;]\s*$", previous) is None
+        and re.match(r"\s*", line).group() == re.match(r"\s*", previous).group()
+    )
+
+
 def read_lines(path: Path) -> list[str]:
+    """
+    Return the lines of a document, without its page breaks.
+    """
     text = path.read_text(encoding="utf-8", errors="replace")
-    lines = []
+    lines: list[str] = []
+    page_break = False
     for line in text.replace("\f", "").splitlines():
         if PAGE_FOOTER.search(line) or PAGE_HEADER.match(line):
+            page_break = True
             continue
+        if page_break:
+            if not line.strip():
+                continue
+            while lines and not lines[-1].strip():
+                lines.pop()
+            if lines and not continues(lines[-1], line):
+                lines.append("")
+            page_break = False
         lines.append(line)
     return lines
 
@@ -277,7 +311,7 @@ def headings(lines: list[str]) -> list[tuple[int, str]]:
     found = []
     for index, line in enumerate(lines):
         match = HEADING.match(line)
-        if match:
+        if match and not CONTENTS_ENTRY.search(line):
             found.append((index, match.group(1)))
     return found
 
@@ -290,6 +324,10 @@ def section(lines: list[str], number: str) -> str:
         end = len(lines)
         for index, other in found[position + 1 :]:
             if not other.startswith(number + "."):
+                end = index
+                break
+        for index in range(start + 1, end):
+            if CLOSING_HEADING.match(lines[index]):
                 end = index
                 break
         return "\n".join(lines[start:end]).strip("\n")
@@ -317,7 +355,8 @@ def main() -> None:
         for index, _ in headings(lines):
             print(lines[index])
     elif args.section:
-        print(section(read_lines(path), args.section.rstrip(".")))
+        number = re.sub(r"^appendix\s+", "", args.section, flags=re.IGNORECASE)
+        print(section(read_lines(path), number.rstrip(".").upper()))
     else:
         print(path)
 
