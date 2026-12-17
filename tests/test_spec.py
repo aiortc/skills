@@ -1,6 +1,8 @@
 import contextlib
 import importlib.util
 import io
+import os
+import runpy
 import tempfile
 import unittest
 import urllib.error
@@ -160,6 +162,30 @@ class SpecTest(unittest.TestCase):
     2. Second.
 """,
         )
+
+    def test_broken_pipe(self) -> None:
+        self.cache.mkdir()
+        (self.cache / "rfc99999.txt").write_text(RFC)
+        # The script looks for its cache again, as it is loaded again.
+        cache = self.cache.rename(self.cache.with_name("web-standards"))
+        with (
+            tempfile.TemporaryFile("w") as output,
+            patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache.parent)}),
+            patch("sys.argv", ["spec.py", "rfc99999", "1"]),
+            patch("sys.stdout") as stdout,
+        ):
+            original = os.dup(output.fileno())
+            self.addCleanup(os.close, original)
+            stdout.fileno.return_value = output.fileno()
+            # The output is buffered, so the error only shows when flushing it.
+            stdout.flush.side_effect = BrokenPipeError
+            runpy.run_path(str(SCRIPT), run_name="__main__")
+            stdout.flush.assert_called_once_with()
+
+            # What is still written is discarded.
+            output.write("More text.")
+            output.flush()
+            self.assertEqual(os.fstat(original).st_size, 0)
 
     def test_draft(self) -> None:
         url = "https://www.ietf.org/archive/id/draft-teapot-01.txt"
@@ -357,6 +383,28 @@ class SpecTest(unittest.TestCase):
         with self.assertRaises(SystemExit) as cm:
             self.run_main("teapot", pages={url: "<p>Nothing here.</p>"})
         self.assertIn("no dated version found", str(cm.exception))
+
+        with self.assertRaises(SystemExit) as cm:
+            self.run_main("teapot", pages={})
+        self.assertIn(f"could not fetch {url}", str(cm.exception))
+
+    def test_w3c_text_after_list(self) -> None:
+        self.assertEqual(
+            spec.W3CConverter().convert(
+                "<div>Serve:<ul><li>Hot.</li></ul>or cold."
+                "<pre>pour()<br>drink()</pre></div>"
+            ),
+            """\
+   Serve:
+
+     * Hot.
+
+   or cold.
+
+   pour()
+   drink()
+""",
+        )
 
 
 if __name__ == "__main__":

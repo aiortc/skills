@@ -39,8 +39,19 @@ npx skills add aiortc/skills
 
 ## Development
 
+Install the tools used by continuous integration:
+
 ```
-python3 -m unittest discover -s tests
+pip install -r requirements/lint.txt -r requirements/test.txt
+```
+
+Then run the same checks:
+
+```
+ruff check
+ruff format --check
+coverage run -m unittest discover -s tests
+coverage report
 ```
 
 ## License
