@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""
+Fetch IETF and W3C specifications into a local cache and print them.
+
+  spec.py rfc9429          print the path of the cached text
+  spec.py rfc9429 --toc    list the section headings
+  spec.py rfc9429 5.10     print section 5.10, including its subsections
+  spec.py webrtc           print the name of the latest W3C version,
+                           e.g. REC-webrtc-20250313, to use as above
+
+RFCs, versioned drafts and dated W3C versions never change once published,
+so cached copies never expire. They are kept in $XDG_CACHE_HOME/web-standards,
+or ~/.cache/web-standards if it is not set.
+"""
+
+import argparse
+import os
+import re
+import sys
+import tempfile
+import textwrap
+import urllib.request
+from html.parser import HTMLParser
+from pathlib import Path
+
+CACHE_DIR = (
+    Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "web-standards"
+)
+USER_AGENT = "web-standards-skill/1.0"
+
+# A heading starts at column 0, e.g. "5.10.  Applying a Remote Description",
+# "Appendix A.  Examples" or "A.1.  Simple Example".
+HEADING = re.compile(r"^(?:Appendix )?((?:\d+|[A-Z])(?:\.\d+)*)\.?\s{1,3}\S")
+PAGE_FOOTER = re.compile(r"\[Page \d+\]\s*$")
+PAGE_HEADER = re.compile(r"^(RFC \d+|Internet-Draft)\s{2,}.*\s{2,}\S+ \d{4}\s*$")
+
+W3C_VERSION = re.compile(r"([A-Za-z]+)-([\w.-]+)-((?:19|20)\d\d)(\d{4})", re.ASCII)
+W3C_THIS_VERSION = re.compile(
+    rb"This version.{0,300}?https?://www\.w3\.org/TR/\d{4}/([\w.-]+-\d{8})", re.DOTALL
+)
+
+
+class W3CConverter(HTMLParser):
+    """
+    Convert a W3C specification, built by ReSpec or Bikeshed, to plain text.
+
+    Only numbered headings start at column 0, as in an RFC. Text which a
+    proposed amendment deletes is shown as {-old-}, what it inserts as {+new+}.
+    """
+
+    HEADINGS = frozenset({"h1", "h2", "h3", "h4", "h5", "h6"})
+    LISTS = frozenset({"dl", "ol", "ul"})
+    # fmt: off
+    BLOCKS = HEADINGS | LISTS | {
+        "address", "aside", "blockquote", "body", "caption", "dd", "details",
+        "div", "dt", "figcaption", "figure", "footer", "header", "hr", "li",
+        "main", "nav", "p", "pre", "section", "summary", "table", "tbody",
+        "tfoot", "thead", "tr",
+    }
+    # fmt: on
+    # Scripts, amendment selectors and pop-ups are not part of the text.
+    SKIPPED_TAGS = frozenset({"dialog", "fieldset", "script", "style", "title"})
+    SKIPPED_CLASSES = frozenset({"dfn-panel", "idlHeader"})
+    # A change mark or cell separator stays with the text which follows it.
+    OPEN = re.compile(r"(?:^|\||\{[-+])\s*$")
+    # Nothing but these in the buffer means that no text was seen yet.
+    MARKS = re.compile(r"(?:\s|\{[-+]|\|)*")
+    EMPTY_CHANGE = re.compile(r"\{\+\s*\+\}|\{-\s*-\}")
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.output: list[str] = []
+        self.buffer = ""
+        self.ended = False
+        self.heading = False
+        self.indent = 0
+        self.lists: list[list] = []  # [tag, number of items]
+        self.marker = ""
+        self.numbered = False
+        self.shift = 0
+        self.preformatted = False
+        self.skipped: list = []  # [tag, depth] of the element being skipped
+
+    def flush(self) -> None:
+        text = self.EMPTY_CHANGE.sub("", self.buffer)
+        if text.strip():
+            if self.preformatted:
+                lines = text.expandtabs().strip("\n").rstrip().splitlines()
+                # The markup before the first line can add spaces to it.
+                rest = [len(x) - len(x.lstrip()) for x in lines[1:] if x.strip()]
+                if rest:
+                    extra = len(lines[0]) - len(lines[0].lstrip()) - min(rest)
+                    lines[0] = lines[0][max(0, extra) :]
+                body = textwrap.indent(
+                    textwrap.dedent("\n".join(lines)), " " * self.indent
+                )
+            elif self.numbered and not text.lstrip().startswith("{-"):
+                # Put the number of an inserted section before the mark.
+                body = re.sub(r"^\{\+ ?(\S+) ", r"\1 {+", " ".join(text.split()))
+            else:
+                prefix = " " * self.indent
+                first = prefix
+                if self.marker:
+                    first = prefix[: -len(self.marker)] + self.marker
+                body = textwrap.fill(
+                    " ".join(text.split()),
+                    width=max(80, self.indent + 40),
+                    initial_indent=first,
+                    subsequent_indent=prefix,
+                    break_long_words=False,
+                    break_on_hyphens=False,
+                )
+            self.output.append(body)
+            self.marker = ""
+        self.buffer = ""
+        self.ended = False
+        self.numbered = False
+        self.preformatted = False
+
+    def handle_starttag(self, tag: str, attrs: list) -> None:
+        attributes = dict(attrs)
+        classes = set((attributes.get("class") or "").split())
+        if self.skipped:
+            if tag == self.skipped[0]:
+                self.skipped[1] += 1
+            return
+        if (
+            tag in self.SKIPPED_TAGS
+            or classes & self.SKIPPED_CLASSES
+            or attributes.get("id") == "toc"
+        ):
+            self.skipped = [tag, 1]
+            return
+
+        if tag in self.BLOCKS:
+            if not self.OPEN.search(self.buffer):
+                self.flush()
+            self.ended = False
+            self.heading = tag in self.HEADINGS
+        if tag in self.LISTS:
+            self.lists.append([tag, 0])
+            self.shift = 0
+        elif tag == "li":
+            self.marker = "* "
+            if self.lists and self.lists[-1][0] == "ol":
+                self.lists[-1][1] += 1
+                self.marker = f"{self.lists[-1][1]}. "
+        elif tag in ("dt", "dd"):
+            self.shift = -4 if tag == "dt" else 0
+        elif tag == "pre":
+            self.preformatted = True
+        elif tag in ("td", "th"):
+            if not self.MARKS.fullmatch(self.buffer):
+                self.buffer += " | "
+                self.ended = False
+        elif tag in ("del", "ins"):
+            if self.ended:
+                self.flush()
+            self.buffer += "{-" if tag == "del" else "{+"
+        elif tag == "br":
+            self.buffer += "\n"
+        elif tag == "sup":
+            self.buffer += "^"
+        elif "secno" in classes and self.heading:
+            self.numbered = True
+
+    def handle_endtag(self, tag: str) -> None:
+        if self.skipped:
+            if tag == self.skipped[0]:
+                self.skipped[1] -= 1
+                if not self.skipped[1]:
+                    self.skipped = []
+            return
+
+        if tag in self.BLOCKS:
+            # Flush on the next text, as the end of a change may come first.
+            self.ended = True
+        if tag in self.LISTS and self.lists:
+            self.lists.pop()
+            self.shift = 0
+        elif tag in ("del", "ins"):
+            self.buffer += "-}" if tag == "del" else "+}"
+
+    def handle_data(self, data: str) -> None:
+        if self.skipped or (self.ended and not data.strip()):
+            return
+        if self.ended:
+            self.flush()
+        if data.strip() and self.MARKS.fullmatch(self.buffer):
+            self.indent = 3 + 4 * len(self.lists) + self.shift
+        self.buffer += data
+
+    def convert(self, html: str) -> str:
+        self.feed(html)
+        self.close()
+        self.flush()
+        return "\n\n".join(self.output) + "\n"
+
+
+def latest_w3c_version(name: str) -> str:
+    """
+    Return the dated name of the latest version, reading only the page's header.
+    """
+    url = f"https://www.w3.org/TR/{name}/"
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    data = b""
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            while chunk := response.read(65536):
+                data += chunk
+                if match := W3C_THIS_VERSION.search(data):
+                    return match.group(1).decode()
+    except OSError as exc:
+        sys.exit(f"spec: could not fetch {url}: {exc}")
+    sys.exit(f"spec: no dated version found in {url}")
+
+
+def normalize(name: str) -> str:
+    name = name.replace(" ", "")
+    if re.match(r"rfc\d|draft-", name, re.IGNORECASE):
+        return name.lower()
+    if match := W3C_VERSION.fullmatch(name):
+        return match.group(1).upper() + name[match.end(1) :]
+    return name
+
+
+def source_url(name: str) -> str:
+    if re.fullmatch(r"rfc\d+", name):
+        return f"https://www.rfc-editor.org/rfc/{name}.txt"
+    if re.fullmatch(r"draft-[a-z0-9-]+-\d\d", name):
+        return f"https://www.ietf.org/archive/id/{name}.txt"
+    if match := W3C_VERSION.fullmatch(name):
+        return f"https://www.w3.org/TR/{match.group(3)}/{name}/"
+    sys.exit(
+        f"spec: unsupported name {name!r}, expected e.g. rfc9429, a versioned "
+        "draft such as draft-ietf-quic-qlog-main-schema-09 or a dated W3C "
+        "version such as REC-webrtc-20250313"
+    )
+
+
+def fetch(name: str) -> Path:
+    path = CACHE_DIR / f"{name}.txt"
+    if path.exists():
+        return path
+
+    url = source_url(name)
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as response:
+            data = response.read()
+    except OSError as exc:
+        sys.exit(f"spec: could not fetch {url}: {exc}")
+    if W3C_VERSION.fullmatch(name):
+        html = data.decode("utf-8", errors="replace")
+        data = W3CConverter().convert(html).encode()
+
+    # Write atomically so an interrupted download never leaves a partial copy.
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=CACHE_DIR, prefix=f".{name}.")
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+    return path
+
+
+def read_lines(path: Path) -> list[str]:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    lines = []
+    for line in text.replace("\f", "").splitlines():
+        if PAGE_FOOTER.search(line) or PAGE_HEADER.match(line):
+            continue
+        lines.append(line)
+    return lines
+
+
+def headings(lines: list[str]) -> list[tuple[int, str]]:
+    found = []
+    for index, line in enumerate(lines):
+        match = HEADING.match(line)
+        if match:
+            found.append((index, match.group(1)))
+    return found
+
+
+def section(lines: list[str], number: str) -> str:
+    found = headings(lines)
+    for position, (start, current) in enumerate(found):
+        if current != number:
+            continue
+        end = len(lines)
+        for index, other in found[position + 1 :]:
+            if not other.startswith(number + "."):
+                end = index
+                break
+        return "\n".join(lines[start:end]).strip("\n")
+    sys.exit(f"spec: no section {number} found, try --toc")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
+    parser.add_argument("name", help="e.g. rfc9429, draft-ietf-...-09, webrtc")
+    parser.add_argument("section", nargs="?", help="e.g. 5.10 or A.1")
+    parser.add_argument("--toc", action="store_true", help="list section headings")
+    args = parser.parse_args()
+
+    name = normalize(args.name)
+    if re.fullmatch(r"(?!rfc\d|draft-|.+-\d{8}$)[\w.-]+", name):
+        latest = latest_w3c_version(name)
+        if args.toc or args.section:
+            sys.exit(f"spec: {name} changes over time, use its version {latest}")
+        print(latest)
+        return
+    path = fetch(name)
+
+    if args.toc:
+        lines = read_lines(path)
+        for index, _ in headings(lines):
+            print(lines[index])
+    elif args.section:
+        print(section(read_lines(path), args.section.rstrip(".")))
+    else:
+        print(path)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+        sys.stdout.flush()
+    except BrokenPipeError:
+        # The reader, such as "head", has all it wants.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())

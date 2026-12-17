@@ -1,0 +1,14 @@
+{
+  "name": "aiortc",
+  "description": "Skills from the aiortc project",
+  "owner": {
+    "name": "aiortc"
+  },
+  "plugins": [
+    {
+      "name": "aiortc",
+      "source": "./",
+      "description": "Skills for working on network protocols and WebRTC"
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "name": "aiortc",
+  "description": "Skills for working on network protocols and WebRTC",
+  "author": {
+    "name": "aiortc",
+    "url": "https://github.com/aiortc"
+  },
+  "homepage": "https://github.com/aiortc/skills",
+  "repository": "https://github.com/aiortc/skills",
+  "license": "BSD-3-Clause"
+}
