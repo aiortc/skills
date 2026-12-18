@@ -19,6 +19,7 @@ skill's directory.
 python3 -I SKILL_DIR/scripts/spec.py rfc9429          # path of the cached text
 python3 -I SKILL_DIR/scripts/spec.py rfc9429 --toc    # section headings
 python3 -I SKILL_DIR/scripts/spec.py rfc9429 5.10     # section 5.10 and its subsections
+python3 -I SKILL_DIR/scripts/spec.py rfc9429 --find "a=group"  # sections containing a term
 python3 -I SKILL_DIR/scripts/spec.py draft-ietf-quic-qlog-main-schema-09 --toc
 python3 -I SKILL_DIR/scripts/spec.py webrtc           # name of the latest W3C version
 python3 -I SKILL_DIR/scripts/spec.py REC-webrtc-20250313 6.1.2
@@ -26,9 +27,12 @@ python3 -I SKILL_DIR/scripts/spec.py REC-webrtc-20250313 6.1.2
 
 ## How to use it
 
-- Find the section with `--toc`, or `grep -n` the cached path for a term
-  (e.g. `grep -n "MUST" "$(python3 -I SKILL_DIR/scripts/spec.py rfc4588)"`),
-  then print the whole section before relying on it.
+- Find the section with `--toc`, or with `--find TEXT`, which prints the
+  number and heading of each section containing the text, then its lines.
+  It ignores case and line breaks, and needs no escaping. Take section
+  numbers from this output rather than from a grep line number or from
+  memory, then print the whole section before relying on it. Text under
+  "(front matter)" or an unnumbered heading has no section number to cite.
 - Quote the printed text verbatim and keep quotes to the sentence that
   matters. Note whether it is a MUST, SHOULD or MAY.
 - Cite as "(RFC 9429 section 5.10)", unless the project has its own style.

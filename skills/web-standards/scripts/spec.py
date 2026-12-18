@@ -5,6 +5,8 @@ Fetch IETF and W3C specifications into a local cache and print them.
   spec.py rfc9429          print the path of the cached text
   spec.py rfc9429 --toc    list the section headings
   spec.py rfc9429 5.10     print section 5.10, including its subsections
+  spec.py rfc9429 --find "a=group"
+                           list the sections which contain the text
   spec.py webrtc           print the name of the latest W3C version,
                            e.g. REC-webrtc-20250313, to use as above
 
@@ -14,6 +16,7 @@ or ~/.cache/web-standards if it is not set.
 """
 
 import argparse
+import bisect
 import os
 import re
 import sys
@@ -316,11 +319,16 @@ def headings(lines: list[str]) -> list[tuple[int, str]]:
     return found
 
 
-def section(lines: list[str], number: str) -> str:
+def sections(lines: list[str]) -> dict[str, tuple[int, int]]:
+    """
+    Return the first and past-the-end line of each section, by number.
+
+    A section includes its subsections. If a number is used twice, as in an
+    amended W3C specification, the first section with that number is kept.
+    """
     found = headings(lines)
-    for position, (start, current) in enumerate(found):
-        if current != number:
-            continue
+    result: dict[str, tuple[int, int]] = {}
+    for position, (start, number) in enumerate(found):
         end = len(lines)
         for index, other in found[position + 1 :]:
             if not other.startswith(number + "."):
@@ -330,21 +338,100 @@ def section(lines: list[str], number: str) -> str:
             if CLOSING_HEADING.match(lines[index]):
                 end = index
                 break
-        return "\n".join(lines[start:end]).strip("\n")
-    sys.exit(f"spec: no section {number} found, try --toc")
+        result.setdefault(number, (start, end))
+    return result
+
+
+def section(lines: list[str], number: str) -> str:
+    if number not in (found := sections(lines)):
+        sys.exit(f"spec: no section {number} found, try --toc")
+    start, end = found[number]
+    return "\n".join(lines[start:end]).strip("\n")
+
+
+def paragraphs(lines: list[str]):
+    """
+    Yield the indexes of the lines of each paragraph, leaving out the entries
+    of the table of contents.
+    """
+    paragraph: list[int] = []
+    for index, line in enumerate(lines):
+        if line.strip() and not CONTENTS_ENTRY.search(line):
+            paragraph.append(index)
+        elif paragraph:
+            yield paragraph
+            paragraph = []
+    if paragraph:
+        yield paragraph
+
+
+def find(lines: list[str], text: str) -> list[tuple[str, list[str]]]:
+    """
+    Return the heading of each section containing the text, with the lines
+    where it is found.
+
+    The text is matched ignoring case and the line breaks within a paragraph.
+    Text which is in no numbered section, such as the abstract or the authors'
+    addresses, comes under "(front matter)" or the heading which closes it.
+    """
+    words = text.split()
+    if not words:
+        sys.exit("spec: nothing to find")
+    pattern = re.compile(r"\s+".join(map(re.escape, words)), re.IGNORECASE)
+
+    matched: set[int] = set()
+    for paragraph in paragraphs(lines):
+        # A line ending with a hyphen breaks a compound such as "self-heating".
+        joined = ""
+        starts = []
+        for index in paragraph:
+            if joined and not re.search(r"[A-Za-z]-$", joined):
+                joined += " "
+            starts.append(len(joined))
+            joined += lines[index].strip()
+        for match in pattern.finditer(joined):
+            first = bisect.bisect_right(starts, match.start()) - 1
+            last = bisect.bisect_right(starts, match.end() - 1) - 1
+            matched.update(paragraph[first : last + 1])
+
+    spans = sorted(sections(lines).values())
+    closing = [i for i, line in enumerate(lines) if CLOSING_HEADING.match(line)]
+    groups: list[tuple[str, list[str]]] = []
+    for index in sorted(matched):
+        # The innermost section is the last one to start.
+        inside = [start for start, end in spans if start <= index < end]
+        before = [i for i in closing if i <= index]
+        if inside:
+            heading = inside[-1]
+        elif before:
+            heading = before[-1]
+        else:
+            heading = None
+        label = "(front matter)" if heading is None else lines[heading].rstrip()
+        if not groups or groups[-1][0] != label:
+            groups.append((label, []))
+        if index != heading:
+            groups[-1][1].append(lines[index].rstrip())
+    if not groups:
+        sys.exit(f"spec: {text!r} not found")
+    return groups
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[1])
     parser.add_argument("name", help="e.g. rfc9429, draft-ietf-...-09, webrtc")
-    parser.add_argument("section", nargs="?", help="e.g. 5.10 or A.1")
-    parser.add_argument("--toc", action="store_true", help="list section headings")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("section", nargs="?", help="e.g. 5.10 or A.1")
+    group.add_argument("--toc", action="store_true", help="list section headings")
+    group.add_argument(
+        "--find", metavar="TEXT", help="list the sections which contain the text"
+    )
     args = parser.parse_args()
 
     name = normalize(args.name)
     if re.fullmatch(r"(?!rfc\d|draft-|.+-\d{8}$)[\w.-]+", name):
         latest = latest_w3c_version(name)
-        if args.toc or args.section:
+        if args.toc or args.section or args.find is not None:
             sys.exit(f"spec: {name} changes over time, use its version {latest}")
         print(latest)
         return
@@ -354,6 +441,9 @@ def main() -> None:
         lines = read_lines(path)
         for index, _ in headings(lines):
             print(lines[index])
+    elif args.find is not None:
+        groups = find(read_lines(path), args.find)
+        print("\n\n".join("\n".join([label, *found]) for label, found in groups))
     elif args.section:
         number = re.sub(r"^appendix\s+", "", args.section, flags=re.IGNORECASE)
         print(section(read_lines(path), number.rstrip(".").upper()))
