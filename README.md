@@ -20,6 +20,7 @@ You can also run the script yourself:
 python3 skills/web-standards/scripts/spec.py rfc9429 5.10
 python3 skills/web-standards/scripts/spec.py webrtc
 python3 skills/web-standards/scripts/spec.py REC-webrtc-20250313 --toc
+python3 skills/web-standards/scripts/spec.py REC-webrtc-20250313 --find maxBitrate
 ```
 
 ## Installation

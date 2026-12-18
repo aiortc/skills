@@ -18,6 +18,15 @@ module_spec.loader.exec_module(spec)
 RFC = """\
 RFC 99999                     Teapot Protocol               January 2030
 
+Abstract
+
+   This document describes teapots.
+
+Table of Contents
+
+   1.  Introduction . . . . . . . . . . . . . . . . . . . . . . . .   1
+   2.  Handles  . . . . . . . . . . . . . . . . . . . . . . . . . .   1
+
 1.  Introduction
 
    A teapot MUST be short.
@@ -28,7 +37,8 @@ RFC 99999                     Teapot Protocol               January 2030
 
 1.1.  Scope
 
-   This covers teapots.
+   This covers teapots, including self-
+   heating ones.
 
 2.  Handles
 
@@ -242,6 +252,31 @@ class SpecTest(unittest.TestCase):
 """,
         )
 
+    def test_respec_find(self) -> None:
+        url = "https://www.w3.org/TR/2030/REC-teapot-20300102/"
+        output = self.run_main(
+            "REC-teapot-20300102", "--find", "tea", pages={url: RESPEC}
+        )
+        self.assertEqual(
+            output,
+            """\
+(front matter)
+   Teapots
+
+1. Brewing
+   interface Teapot {
+   hot | The tea is ready.
+
+2. Pouring
+   The tea {-MAY -}{+MUST +}be poured.
+""",
+        )
+
+        output = self.run_main(
+            "REC-teapot-20300102", "--find", "drops", pages={url: RESPEC}
+        )
+        self.assertEqual(output, "2.1 {+Milk\n   Add 2^3 drops.+}\n")
+
     def test_respec_toc(self) -> None:
         url = "https://www.w3.org/TR/2030/REC-teapot-20300102/"
         output = self.run_main("REC-teapot-20300102", "--toc", pages={url: RESPEC})
@@ -309,6 +344,77 @@ class SpecTest(unittest.TestCase):
             with self.subTest(previous=previous, line=line):
                 self.assertEqual(spec.continues(previous, line), expected)
 
+    def test_rfc_find(self) -> None:
+        url = "https://www.rfc-editor.org/rfc/rfc99999.txt"
+        output = self.run_main("rfc99999", "--find", "TEA", pages={url: RFC})
+        self.assertEqual(
+            output,
+            """\
+(front matter)
+   This document describes teapots.
+
+1.  Introduction
+   A teapot MUST be short.
+
+1.1.  Scope
+   This covers teapots, including self-
+
+10.  Spouts
+   There is one spout.  It is found on the side of the teapot which is
+   Tea is poured from it.
+""",
+        )
+
+    def test_rfc_find_across_lines(self) -> None:
+        url = "https://www.rfc-editor.org/rfc/rfc99999.txt"
+        for text, expected in (
+            # A line break, a page break or a hyphen at the end of a line.
+            (
+                "including  self-heating",
+                "1.1.  Scope\n"
+                "   This covers teapots, including self-\n"
+                "   heating ones.\n",
+            ),
+            (
+                "teapot which is opposite",
+                "10.  Spouts\n"
+                "   There is one spout.  It is found on the side of the teapot"
+                " which is\n"
+                "   opposite the handle.\n",
+            ),
+        ):
+            with self.subTest(text=text):
+                output = self.run_main("rfc99999", "--find", text, pages={url: RFC})
+                self.assertEqual(output, expected)
+
+    def test_rfc_find_headings(self) -> None:
+        url = "https://www.rfc-editor.org/rfc/rfc99999.txt"
+        for text, expected in (
+            # A heading is not repeated, nor found in the table of contents.
+            ("handles", "2.  Handles\n"),
+            ("none", "Appendix A.  Examples\n   None.\n"),
+            ("lid", "A.1.  Figure\nPot  ^ Lid\n"),
+            # The closing parts are not in the last section.
+            (
+                "potter",
+                "Acknowledgments\n   Thanks to the potters.\n\n"
+                "Authors' Addresses\n   A. Potter\n",
+            ),
+        ):
+            with self.subTest(text=text):
+                output = self.run_main("rfc99999", "--find", text, pages={url: RFC})
+                self.assertEqual(output, expected)
+
+    def test_rfc_find_nothing(self) -> None:
+        url = "https://www.rfc-editor.org/rfc/rfc99999.txt"
+        with self.assertRaises(SystemExit) as cm:
+            self.run_main("rfc99999", "--find", "kettle", pages={url: RFC})
+        self.assertEqual(str(cm.exception), "spec: 'kettle' not found")
+
+        with self.assertRaises(SystemExit) as cm:
+            self.run_main("rfc99999", "--find", " ", pages={url: RFC})
+        self.assertEqual(str(cm.exception), "spec: nothing to find")
+
     def test_rfc_is_cached(self) -> None:
         url = "https://www.rfc-editor.org/rfc/rfc99999.txt"
         path = self.cache / "rfc99999.txt"
@@ -319,6 +425,22 @@ class SpecTest(unittest.TestCase):
 
         self.run_main("rfc99999", pages={})
         self.assertEqual(self.urls, [])
+
+    def test_rfc_options_conflict(self) -> None:
+        for args in (
+            ("1", "--toc"),
+            ("1", "--find", "pot"),
+            ("--toc", "--find", "pot"),
+        ):
+            with self.subTest(args=args):
+                with (
+                    self.assertRaises(SystemExit) as cm,
+                    contextlib.redirect_stderr(io.StringIO()) as stderr,
+                ):
+                    self.run_main("rfc99999", *args, pages={})
+                self.assertEqual(cm.exception.code, 2)
+                self.assertIn("not allowed with argument", stderr.getvalue())
+                self.assertEqual(self.urls, [])
 
     def test_rfc_not_found(self) -> None:
         with self.assertRaises(SystemExit) as cm:
@@ -376,9 +498,11 @@ class SpecTest(unittest.TestCase):
         self.assertEqual(output, "REC-teapot-20300102\n")
         self.assertFalse(self.cache.exists())
 
-        with self.assertRaises(SystemExit) as cm:
-            self.run_main("teapot", "1", pages={url: RESPEC})
-        self.assertIn("use its version REC-teapot-20300102", str(cm.exception))
+        for args in (("1",), ("--toc",), ("--find", "tea")):
+            with self.subTest(args=args):
+                with self.assertRaises(SystemExit) as cm:
+                    self.run_main("teapot", *args, pages={url: RESPEC})
+                self.assertIn("use its version REC-teapot-20300102", str(cm.exception))
 
         with self.assertRaises(SystemExit) as cm:
             self.run_main("teapot", pages={url: "<p>Nothing here.</p>"})
