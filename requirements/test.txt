@@ -1,1 +1,2 @@
+aioquic==1.10.0
 coverage[toml]
