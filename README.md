@@ -23,6 +23,25 @@ python3 skills/web-standards/scripts/spec.py REC-webrtc-20250313 --toc
 python3 skills/web-standards/scripts/spec.py REC-webrtc-20250313 --find maxBitrate
 ```
 
+### quic-interop-runner
+
+Investigates the results of the
+[QUIC interop runner](https://interop.seemann.io/quic): which tests fail for an
+implementation, whether they always do, and why. Your agent can download the
+logs of a test, read its qlogs and decrypt its packet captures.
+
+Python 3.10 or later is required. Decrypting captures also requires
+[uv](https://docs.astral.sh/uv/), which installs
+[aioquic](https://github.com/aiortc/aioquic) in a separate environment.
+
+You can also run the scripts yourself:
+
+```
+python3 skills/quic-interop-runner/scripts/interop.py history --implementation quic-go
+python3 skills/quic-interop-runner/scripts/interop.py --help
+uv run --script skills/quic-interop-runner/scripts/decrypt.py --help
+```
+
 ## Installation
 
 For Claude Code:
