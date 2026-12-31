@@ -297,7 +297,7 @@ class DecryptTest(unittest.TestCase):
             self.run_main(pcap, keylog, "--port", "50001"),
             [line for line in lines if " 50001 " in line],
         )
-        # aioquic 1.10.0 protects one Initial packet with the keys of version 1.
+        # aioquic 1.11.0 protects one Initial packet with the keys of version 1.
         self.assertEqual(text.count("undecryptable"), 1)
 
     def test_connection(self) -> None:

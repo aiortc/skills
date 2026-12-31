@@ -1,7 +1,7 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["aioquic==1.10.0"]
+# dependencies = ["aioquic==1.11.0"]
 # ///
 """
 Decrypt the QUIC packets of a pcapng capture, using TLS key logs.
